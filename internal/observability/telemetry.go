@@ -21,7 +21,6 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 )
 
 // Telemetry holds the mounted SDK providers; a nil field means that signal is disabled.
@@ -56,15 +55,19 @@ func (o TelemetryOptions) logf(level slog.Level, msg string, args ...any) {
 	slog.Log(context.Background(), level, msg, args...)
 }
 
+// resourceAttributes merges this deployment's identity over the SDK defaults. The schema URL is
+// taken from those defaults rather than from a pinned semconv package: Merge rejects two different
+// non-empty schema URLs, so an SDK bump would otherwise break the boot until this import moved too.
 func (o TelemetryOptions) resourceAttributes() (*resource.Resource, error) {
-	return resource.Merge(resource.Default(),
+	base := resource.Default()
+	return resource.Merge(base,
 		resource.NewWithAttributes(
-			semconv.SchemaURL,
-			semconv.ServiceName(o.ServiceName),
-			semconv.ServiceVersion(o.ServiceVersion),
+			base.SchemaURL(),
+			attribute.String("service.name", o.ServiceName),
+			attribute.String("service.version", o.ServiceVersion),
 			// deployment.environment (the classic key), not deployment.environment.name — the chart and dashboards key on the classic attribute.
 			attribute.String("deployment.environment", o.Environment),
-			semconv.K8SNamespaceName("kubeseal-ui"),
+			attribute.String("k8s.namespace.name", "kubeseal-ui"),
 		))
 }
 
