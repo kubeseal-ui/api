@@ -194,9 +194,11 @@ func (c Config) validate() error {
 	}
 }
 
-// Ready gates /readyz; the signing key is included because a pod missing it mounts no /api/v1 routes at all, so readiness would keep a dead pod in the endpoints.
+// Ready gates /readyz. Every value the router needs to mount /api/v1 belongs here: discoverOIDC returns no
+// provider without the client secret and redirect URL, and without one the router mounts no routes at all,
+// so a pod missing any of them would report ready while every API call 404s.
 func (c Config) Ready() bool {
-	return c.OIDCIssuer != "" && c.OIDCClientID != "" && c.SessionSigningKey != ""
+	return c.OIDCIssuer != "" && c.OIDCClientID != "" && c.OIDCClientSecret != "" && c.OIDCRedirectURL != "" && c.SessionSigningKey != ""
 }
 
 // String renders startup logging with sensitive fields replaced by "[REDACTED]"; issuer URLs are not secret.

@@ -224,6 +224,8 @@ func TestRouterReadyzReturns503WithoutConfig(t *testing.T) {
 func TestRouterReadyzReturns200WithConfig(t *testing.T) {
 	t.Setenv("OIDC_ISSUER", "https://auth.example.com")
 	t.Setenv("OIDC_CLIENT_ID", "kubeseal-ui")
+	t.Setenv("OIDC_CLIENT_SECRET", "client-secret-for-test")
+	t.Setenv("OIDC_REDIRECT_URL", "https://kubeseal-ui.example.com/api/v1/auth/callback")
 	t.Setenv("SESSION_SIGNING_KEY", "router-test-signing-key")
 
 	rr := httptest.NewRecorder()
@@ -254,16 +256,25 @@ func TestRouterDoesNotExposeProtectedRoutes(t *testing.T) {
 // path and not just the comparison: the credential list is checked against the mappings that were
 // parsed from the same environment.
 func TestCheckMappingCredentials(t *testing.T) {
-	specs := parseMappingSpecs("dev:org/repo:main:clusters-{namespace}-{name}.yaml:git-auth:direct")
-	refs := parseCredentialRefs("git-auth:token:git:/var/run/secrets/git-token")
+	specs, err := parseMappingSpecs("dev:org/repo:main:clusters-{namespace}-{name}.yaml:git-auth:direct")
+	if err != nil {
+		t.Fatalf("parseMappingSpecs: %v", err)
+	}
+	refs, err := parseCredentialRefs("git-auth:https-token:git:/var/run/secrets/git-token")
+	if err != nil {
+		t.Fatalf("parseCredentialRefs: %v", err)
+	}
 	if err := checkMappingCredentials(specs, refs); err != nil {
 		t.Fatalf("a mapping whose credential is defined was refused: %v", err)
 	}
 
 	// The resolver fails closed on an unknown reference, so without this check the mapping would
 	// instead fail one delivery at a time, as a 502 blaming the upstream.
-	undefined := parseMappingSpecs("dev:org/repo:main:clusters-{namespace}-{name}.yaml:git-prod:direct")
-	err := checkMappingCredentials(undefined, refs)
+	undefined, err := parseMappingSpecs("dev:org/repo:main:clusters-{namespace}-{name}.yaml:git-prod:direct")
+	if err != nil {
+		t.Fatalf("parseMappingSpecs: %v", err)
+	}
+	err = checkMappingCredentials(undefined, refs)
 	if err == nil {
 		t.Fatal("a mapping naming an undefined credential was accepted")
 	}
@@ -277,5 +288,32 @@ func TestCheckMappingCredentials(t *testing.T) {
 	// read as "no constraints".
 	if err := checkMappingCredentials(specs, nil); err == nil {
 		t.Error("a mapping was accepted with no credentials configured at all")
+	}
+}
+
+// TestParseMappingSpecsFailsClosed: a malformed entry must stop the boot rather than being skipped
+// (a skipped mapping answers 404 at runtime), and a malformed field count must not shift values into
+// the wrong slots.
+func TestParseMappingSpecsFailsClosed(t *testing.T) {
+	for _, raw := range []string{
+		"dev:org/repo:main", // too few fields
+		"dev::main:clusters-{namespace}-{name}.yaml:git-auth:direct",                                    // empty repository
+		"dev:https://gitlab.example.com/org/repo:main:clusters-{namespace}-{name}.yaml:git-auth:direct", // colon in repository
+	} {
+		if specs, err := parseMappingSpecs(raw); err == nil {
+			t.Errorf("parseMappingSpecs(%q) = %v, want an error", raw, specs)
+		}
+	}
+}
+
+func TestParseCredentialRefsFailsClosed(t *testing.T) {
+	for _, raw := range []string{
+		"git-auth",                              // too few fields
+		"git-auth:no-such-mode:git:/token/file", // unknown mode
+		"git-auth:https-token:git:/a:/b/token",  // colon in token path
+	} {
+		if refs, err := parseCredentialRefs(raw); err == nil {
+			t.Errorf("parseCredentialRefs(%q) = %v, want an error", raw, refs)
+		}
 	}
 }

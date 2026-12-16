@@ -140,6 +140,8 @@ func TestReadyRequiresOIDC(t *testing.T) {
 func TestReadyWithOIDC(t *testing.T) {
 	t.Setenv("OIDC_ISSUER", "https://auth.example.com")
 	t.Setenv("OIDC_CLIENT_ID", "kubeseal-ui")
+	t.Setenv("OIDC_CLIENT_SECRET", "client-secret-for-test")
+	t.Setenv("OIDC_REDIRECT_URL", "https://kubeseal-ui.example.com/api/v1/auth/callback")
 	t.Setenv("SESSION_SIGNING_KEY", "signing-key-for-test")
 
 	cfg, err := Load()
@@ -156,6 +158,8 @@ func TestReadyWithOIDC(t *testing.T) {
 func TestReadyRequiresSessionSigningKey(t *testing.T) {
 	t.Setenv("OIDC_ISSUER", "https://auth.example.com")
 	t.Setenv("OIDC_CLIENT_ID", "kubeseal-ui")
+	t.Setenv("OIDC_CLIENT_SECRET", "client-secret-for-test")
+	t.Setenv("OIDC_REDIRECT_URL", "https://kubeseal-ui.example.com/api/v1/auth/callback")
 	t.Setenv("SESSION_SIGNING_KEY", "")
 
 	cfg, err := Load()
@@ -164,6 +168,29 @@ func TestReadyRequiresSessionSigningKey(t *testing.T) {
 	}
 	if cfg.Ready() {
 		t.Errorf("Ready: want false (no session signing key), got true")
+	}
+}
+
+// discoverOIDC returns no provider without the client secret or redirect URL, and the router mounts no
+// /api/v1 routes without a provider, so either missing must fail readiness too.
+func TestReadyRequiresOIDCClientSecretAndRedirectURL(t *testing.T) {
+	for _, missing := range []string{"OIDC_CLIENT_SECRET", "OIDC_REDIRECT_URL"} {
+		t.Run(missing, func(t *testing.T) {
+			t.Setenv("OIDC_ISSUER", "https://auth.example.com")
+			t.Setenv("OIDC_CLIENT_ID", "kubeseal-ui")
+			t.Setenv("OIDC_CLIENT_SECRET", "client-secret-for-test")
+			t.Setenv("OIDC_REDIRECT_URL", "https://kubeseal-ui.example.com/api/v1/auth/callback")
+			t.Setenv("SESSION_SIGNING_KEY", "signing-key-for-test")
+			t.Setenv(missing, "")
+
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Ready() {
+				t.Errorf("Ready: want false (missing %s), got true", missing)
+			}
+		})
 	}
 }
 

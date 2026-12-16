@@ -78,7 +78,11 @@ func gitopsTransport(cfg *config.Config) (gitops.GitTransport, error) {
 	if !cfg.GitOpsEnabled {
 		return nil, nil
 	}
-	resolver, err := gitops.NewFileCredentialResolver(parseCredentialRefs(cfg.GitCredentialRefs))
+	refs, err := parseCredentialRefs(cfg.GitCredentialRefs)
+	if err != nil {
+		return nil, err
+	}
+	resolver, err := gitops.NewFileCredentialResolver(refs)
 	if err != nil {
 		return nil, err
 	}
@@ -100,66 +104,83 @@ func gitopsTransport(cfg *config.Config) (gitops.GitTransport, error) {
 }
 
 // parseCredentialRefs parses "auth_ref:mode:username:token_file" entries; empty usernames are allowed.
-func parseCredentialRefs(raw string) []gitops.FileCredential {
+// A malformed entry fails closed: a skipped credential would surface as "no credential for auth reference"
+// at delivery time instead of at boot. Token paths cannot contain a colon; the format has no escape for one.
+func parseCredentialRefs(raw string) ([]gitops.FileCredential, error) {
 	if strings.TrimSpace(raw) == "" {
-		return nil
+		return nil, nil
 	}
 	var refs []gitops.FileCredential
 	for _, entry := range strings.Split(raw, ",") {
 		parts := strings.Split(strings.TrimSpace(entry), ":")
-		if len(parts) < 2 {
-			continue
+		if len(parts) < 2 || len(parts) > 4 {
+			return nil, fmt.Errorf("credential %q must be auth_ref:mode:username:token_file", entry)
 		}
-		ref := gitops.FileCredential{AuthRef: parts[0], Mode: gitops.AuthMode(strings.TrimSpace(parts[1]))}
+		ref := gitops.FileCredential{AuthRef: strings.TrimSpace(parts[0]), Mode: gitops.AuthMode(strings.TrimSpace(parts[1]))}
 		if len(parts) > 2 {
-			ref.Username = parts[2]
+			ref.Username = strings.TrimSpace(parts[2])
 		}
 		if len(parts) > 3 {
-			ref.TokenFile = parts[3]
+			ref.TokenFile = strings.TrimSpace(parts[3])
+		}
+		if _, err := gitops.ParseAuthMode(string(ref.Mode)); err != nil {
+			return nil, fmt.Errorf("credential %q: %w", ref.AuthRef, err)
 		}
 		refs = append(refs, ref)
 	}
-	return refs
+	return refs, nil
 }
 
-// parseMappingSpecs parses "namespace:repo:branch:path_template:auth_ref:mode[:adapter][:;allowed_paths]"; '-' renders as '/' in templates.
-func parseMappingSpecs(raw string) []policy.GitMappingSpec {
+// parseMappingSpecs parses "namespace:repo:branch:path_template:auth_ref:mode[:adapter][:;allowed_paths]";
+// '-' renders as '/' in templates. Every entry must be well formed: skipping a malformed one would leave
+// the namespace answering 404 MAPPING_NOT_FOUND at runtime instead of failing the boot.
+func parseMappingSpecs(raw string) ([]policy.GitMappingSpec, error) {
 	if strings.TrimSpace(raw) == "" {
-		return nil
+		return nil, nil
 	}
 	var specs []policy.GitMappingSpec
 	for _, entry := range strings.Split(raw, ",") {
-		parts := strings.Split(strings.TrimSpace(entry), ":")
-		if len(parts) < 6 {
-			continue
+		fields := strings.Split(strings.TrimSpace(entry), ":")
+		if len(fields) < 6 {
+			return nil, fmt.Errorf("mapping %q must be namespace:repository:branch:path_template:auth_ref:mode", entry)
 		}
-		pathTemplate := parts[3]
+		for _, field := range fields[:6] {
+			if strings.TrimSpace(field) == "" {
+				return nil, fmt.Errorf("mapping %q has an empty field", entry)
+			}
+		}
+		pathTemplate := fields[3]
 		if !strings.Contains(pathTemplate, "/") {
 			pathTemplate = strings.ReplaceAll(pathTemplate, "-", "/")
 		}
 		spec := policy.GitMappingSpec{
-			Namespace:    parts[0],
-			Repository:   parts[1],
-			Branch:       parts[2],
+			Namespace:    strings.TrimSpace(fields[0]),
+			Repository:   strings.TrimSpace(fields[1]),
+			Branch:       strings.TrimSpace(fields[2]),
 			PathTemplate: pathTemplate,
-			AuthRef:      parts[4],
-			Mode:         policy.GitDeliveryMode(parts[5]),
+			AuthRef:      strings.TrimSpace(fields[4]),
+			Mode:         policy.GitDeliveryMode(strings.TrimSpace(fields[5])),
+		}
+		// A repository URL carries colons, so the field split shifts there; the mode field is what
+		// catches it rather than a mode error surfacing later from the mapping seed.
+		if spec.Mode != policy.GitDeliveryDirect && spec.Mode != policy.GitDeliveryProposal {
+			return nil, fmt.Errorf("mapping %q: mode must be direct or proposal (fields are namespace:repository:branch:path_template:auth_ref:mode; a colon in the repository or path cannot be expressed)", entry)
 		}
 		if spec.Mode == policy.GitDeliveryProposal {
-			if len(parts) > 6 {
-				spec.ProposalAdapterName = parts[6]
+			if len(fields) > 6 {
+				spec.ProposalAdapterName = strings.TrimSpace(fields[6])
 			}
-			if len(parts) > 7 {
-				spec.AllowedPaths = parseAllowedPaths(parts[7])
+			if len(fields) > 7 {
+				spec.AllowedPaths = parseAllowedPaths(fields[7])
 			}
 		} else {
-			if len(parts) > 6 {
-				spec.AllowedPaths = parseAllowedPaths(parts[6])
+			if len(fields) > 6 {
+				spec.AllowedPaths = parseAllowedPaths(fields[6])
 			}
 		}
 		specs = append(specs, spec)
 	}
-	return specs
+	return specs, nil
 }
 
 func parseAllowedPaths(raw string) []string {
@@ -385,13 +406,22 @@ func main() {
 		slog.Error("gitops transport construction failed", "error", transportErr)
 		os.Exit(1)
 	}
-	if transport != nil {
-		slog.Info("gitops delivery enabled", "worktree_dir", cfg.GitWorktreeDir, "credentials", len(parseCredentialRefs(cfg.GitCredentialRefs)))
-	}
 	// Parsed once and reused: the boot check below and the router must see the same mappings.
-	mappingSpecs := parseMappingSpecs(cfg.GitMappingSpecs)
+	mappingSpecs, mappingErr := parseMappingSpecs(cfg.GitMappingSpecs)
+	if mappingErr != nil {
+		slog.Error("gitops mapping configuration invalid", "error", mappingErr)
+		os.Exit(1)
+	}
+	credentialRefs, credentialParseErr := parseCredentialRefs(cfg.GitCredentialRefs)
+	if credentialParseErr != nil {
+		slog.Error("gitops credential configuration invalid", "error", credentialParseErr)
+		os.Exit(1)
+	}
+	if transport != nil {
+		slog.Info("gitops delivery enabled", "worktree_dir", cfg.GitWorktreeDir, "credentials", len(credentialRefs))
+	}
 	if cfg.GitOpsEnabled {
-		if credentialErr := checkMappingCredentials(mappingSpecs, parseCredentialRefs(cfg.GitCredentialRefs)); credentialErr != nil {
+		if credentialErr := checkMappingCredentials(mappingSpecs, credentialRefs); credentialErr != nil {
 			// Fail closed: a mapping whose credential does not exist can never deliver.
 			slog.Error("gitops mapping references an undefined credential", "error", credentialErr)
 			os.Exit(1)

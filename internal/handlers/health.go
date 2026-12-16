@@ -44,7 +44,7 @@ func ReadyzWithCheck(check func() error) http.HandlerFunc {
 		if !cfg.Ready() {
 			jsonResponse(w, http.StatusServiceUnavailable, map[string]string{
 				"status": "not_ready",
-				"reason": "OIDC issuer, client id, or session signing key not configured",
+				"reason": "OIDC issuer, client id, client secret, redirect URL, or session signing key not configured",
 			})
 			return
 		}

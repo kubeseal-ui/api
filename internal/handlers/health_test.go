@@ -46,6 +46,8 @@ func TestReadyzWithoutOIDCConfigReports503(t *testing.T) {
 func TestReadyzWithoutSigningKeyReports503(t *testing.T) {
 	t.Setenv("OIDC_ISSUER", "https://auth.example.com")
 	t.Setenv("OIDC_CLIENT_ID", "kubeseal-ui")
+	t.Setenv("OIDC_CLIENT_SECRET", "client-secret-for-test")
+	t.Setenv("OIDC_REDIRECT_URL", "https://kubeseal-ui.example.com/api/v1/auth/callback")
 	t.Setenv("SESSION_SIGNING_KEY", "")
 
 	rr := httptest.NewRecorder()
@@ -66,6 +68,8 @@ func TestReadyzWithoutSigningKeyReports503(t *testing.T) {
 func TestReadyzWithOIDCConfigReports200(t *testing.T) {
 	t.Setenv("OIDC_ISSUER", "https://auth.example.com")
 	t.Setenv("OIDC_CLIENT_ID", "kubeseal-ui")
+	t.Setenv("OIDC_CLIENT_SECRET", "client-secret-for-test")
+	t.Setenv("OIDC_REDIRECT_URL", "https://kubeseal-ui.example.com/api/v1/auth/callback")
 	t.Setenv("SESSION_SIGNING_KEY", "signing-key-for-test")
 
 	rr := httptest.NewRecorder()
@@ -104,6 +108,8 @@ func TestReadyzBodyIncludesReason(t *testing.T) {
 func TestReadyzWithCheckReportsADegradedReload(t *testing.T) {
 	t.Setenv("OIDC_ISSUER", "https://auth.example.com")
 	t.Setenv("OIDC_CLIENT_ID", "kubeseal-ui")
+	t.Setenv("OIDC_CLIENT_SECRET", "client-secret-for-test")
+	t.Setenv("OIDC_REDIRECT_URL", "https://kubeseal-ui.example.com/api/v1/auth/callback")
 	t.Setenv("SESSION_SIGNING_KEY", "signing-key-for-test")
 
 	failing := ReadyzWithCheck(func() error { return errors.New("version: must be 1, got 2") })
